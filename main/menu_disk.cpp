@@ -36,6 +36,7 @@ extern "C" {
 #if BRD_TOUCH
 #include "touch_axs.h"
 #endif
+#include "board_sticks3.h"
 int  ets_printf(const char *fmt, ...);
 int  usb_kbd_pop(uint8_t *nkey, uint8_t *down);   // usb_kbd.cpp
 }
@@ -208,6 +209,15 @@ static inline bool key_repeats(uint8_t nk) {
 #define UI_HDR_H   24       // header band
 #define UI_FOOT_Y  (lcd_ui_h() - 20)   // footer key caps
 #define UI_TOP     (UI_HDR_H + 2)      // first content line
+// The row after "Font" that only some boards have: Touch Offset, or Brightness.
+#define EXTRA_ROW  (BRD_TOUCH || BRD_STICKS3)
+#if BRD_FLASH_DISK
+#define ON_MEDIA   "in flash"
+#define MEDIA_READER "Flash Disk Reader"
+#else
+#define ON_MEDIA   "on SD"
+#define MEDIA_READER "SD Card Reader"
+#endif
 #define VISIBLE_MAX 16      // most list rows the panel can show
 
 extern "C" int  lcd_ui_w(void);
@@ -320,6 +330,12 @@ static void ui_footer(const UiKey *k, int n) {
     const int fy = UI_FOOT_Y;
     int x = UI_L;
     lcd_ui_fill(0, fy - 3, lcd_ui_w(), lcd_ui_h(), UI_PAGE, 0);
+#if BRD_STICKS3
+    // What the two buttons do (board_sticks3.cpp); the keyboard's keys do not fit beside them.
+    (void)k; (void)n;
+    lcd_ui_text(x, fy + 1, "Front:OK Side:Down Hold:Back", UI_DIM);
+    return;
+#endif
     for (int i = 0; i < n; i++) {
         const int w = k[i].kind ? 30 : (int)strlen(k[i].cap) * 8 + 12;
         lcd_ui_fill(x, fy, x + w, fy + 18, UI_KEY, 4);
@@ -439,7 +455,11 @@ static void draw_drives(int sel) {
     char toff[16];
     snprintf(toff, sizeof(toff), touch_offset() ? "-%dpx" : "0px", touch_offset());
 #endif
-    const UiRow sys[6 + BRD_TOUCH] = {
+#if BRD_STICKS3
+    char bright[8];
+    snprintf(bright, sizeof(bright), "%d%%", sticks3_backlight_get());
+#endif
+    const UiRow sys[6 + EXTRA_ROW] = {
         { "CPU Clock", clk, UI_ADJUST, 0, 0 }, { "Clock Family", family, UI_ADJUST, 0, 0 },
         // How long the graphics GDC's drawings take (gdcfig.c).
         { "GDC Clock", gdcn[g_settings.gdc_clock < GDC_CLK_COUNT ? g_settings.gdc_clock : 0], UI_ADJUST, 0, 0 },
@@ -448,6 +468,9 @@ static void draw_drives(int sel) {
 #if BRD_TOUCH
         // How far up and left of the finger the cursor is put, so the finger does not hide it (touch_axs.cpp).
         { "Touch Offset (int 33h Only)", toff, UI_ADJUST, 0, 0 },
+#endif
+#if BRD_STICKS3
+        { "Brightness", bright, UI_ADJUST, 0, 0 },
 #endif
     };
     // The reduction of the 640x400 screen to the panel (lcd_spi.cpp), named as np2 espresso names them.
@@ -466,13 +489,13 @@ static void draw_drives(int sel) {
     const UiRow tools[5] = {
         { "Screenshot", s_last_shot[0] ? s_last_shot : NULL, UI_ACTION, 0, 0 },
         { "State Save", NULL, UI_ACTION, 0, 0 },
-        { "SD Card Reader", NULL, UI_ACTION, 0, 0 }, { "Disk Image Reader", NULL, UI_ACTION, 0, 0 },
+        { MEDIA_READER, NULL, UI_ACTION, 0, 0 }, { "Disk Image Reader", NULL, UI_ACTION, 0, 0 },
         { "Reset", "Save & Reboot", UI_ACTION, 0, 0 },
     };
     // One column: heading + rows per section, laid out in content coordinates and scrolled so the selected row
     // (and its heading, for a section's first row) is in view. The header and footer bands are painted over it.
     struct Sec { const char *title; const UiRow *rows; int n; } secs[4] = {
-        { "DISKS", disks, 5 }, { "SYSTEM", sys, 6 + BRD_TOUCH }, { "DISPLAY & SOUND", av, 4 }, { "TOOLS", tools, 5 },
+        { "DISKS", disks, 5 }, { "SYSTEM", sys, 6 + EXTRA_ROW }, { "DISPLAY & SOUND", av, 4 }, { "TOOLS", tools, 5 },
     };
     const int view0 = UI_TOP, view1 = UI_FOOT_Y - 4, view = view1 - view0;
     int cy = 0, first = 0, need0 = 0, need1 = 0, total = 0;
@@ -652,7 +675,7 @@ static void draw_files(int drive, int sel, int top) {
 
     ui_header(drv_label(drive));
     char note[32];
-    snprintf(note, sizeof(note), "%d on SD", s_count);
+    snprintf(note, sizeof(note), "%d " ON_MEDIA, s_count);
     ui_section(UI_L, UI_R, UI_TOP, drive == 3 ? "CD-ROM IMAGES" : drive == 2 ? "HARD DISK IMAGES" : "DISK IMAGES", note);
     int y = UI_TOP + 18;
     if (vis > 0) {
@@ -669,7 +692,7 @@ static void draw_files(int drive, int sel, int top) {
         ui_scrollbar(UI_R, y, y1, top, VIS, s_count);
         y = y1 + 8;
     } else {
-        ui_section(UI_L, UI_R, y + 2, "No disk images on the SD card.", NULL);
+        ui_section(UI_L, UI_R, y + 2, "No disk images " ON_MEDIA ".", NULL);
         y += 22;
     }
     UiRow more[1] = {
@@ -712,7 +735,7 @@ static void browse(int drive) {
     int total = s_count + 1;
     lcd_menu_clear();                             // leave the drive list cleanly (no overlap)
     if (total == 0) {
-        mline(2, "  no images on SD", COL_WHITE, COL_BLACK);
+        mline(2, "  no images " ON_MEDIA, COL_WHITE, COL_BLACK);
         vTaskDelay(pdMS_TO_TICKS(1200));
         return;
     }
@@ -880,9 +903,15 @@ static bool create_blank_fd(const char *path) {
 static void newdisk_flow(void) {
     static const struct { const char *label; int mb; } types[] = {
         { "FD 1.44MB (2HD .HDM)", 0 },
+#if BRD_FLASH_DISK
+        { "HDD 1MB (.NHD)", 1 },
+        { "HDD 2MB (.NHD)", 2 },
+        { "HDD 4MB (.NHD)", 4 },
+#else
         { "HDD 20MB (.NHD)", 20 },
         { "HDD 40MB (.NHD)", 40 },
         { "HDD 80MB (.NHD)", 80 },
+#endif
     };
     int sel = 0;
     for (;;) {
@@ -973,6 +1002,9 @@ static void save_settings(void) {
         nvs_set_u8(nh, "clkbase8", g_settings.base_clock == CLK_BASE8 ? 1 : 0);
         nvs_set_u8(nh, "cpumode", (uint8_t)g_cpu_mode);
         nvs_set_u8(nh, "scaler", (uint8_t)lcd_get_scale_mode());
+#if BRD_STICKS3
+        nvs_set_u8(nh, "bright", (uint8_t)sticks3_backlight_get());
+#endif
         nvs_set_u8(nh, "volume", (uint8_t)audio_get_volume());
         nvs_set_u8(nh, "line200", (uint8_t)g_line200);
         nvs_set_u8(nh, "lamps", lcd_lamps_enabled() ? 1 : 0);
@@ -1428,7 +1460,7 @@ static bool state_menu(void) {
     lcd_menu_clear();
     if (!g_sd_ok) {
         ui_header("State Save");
-        ui_section(UI_L, UI_R, ST_SEC_Y, "No SD card.", NULL);
+        ui_section(UI_L, UI_R, ST_SEC_Y, "No disk volume.", NULL);
         lcd_menu_flush();
         vTaskDelay(pdMS_TO_TICKS(1200));
         return false;
@@ -1506,7 +1538,7 @@ static bool state_menu(void) {
 }
 
 extern volatile int g_menu_active, g_menu_req;
-#define MT BRD_TOUCH   // rows after "Touch Offset" move down one where it exists
+#define MT EXTRA_ROW   // rows after Touch Offset / Brightness move down one where there is one
 extern "C" void menu_disk_run(void) {
     int sel = 0;
     // Drop what the game left in the key queue and any arrow still "held" from an earlier session, so only
@@ -1558,6 +1590,10 @@ extern "C" void menu_disk_run(void) {
                 } else if (sel == 11) {
                     touch_set_offset(touch_offset() + dir * TOUCH_OFFSET_STEP);
 #endif
+#if BRD_STICKS3
+                } else if (sel == 11) {
+                    sticks3_backlight(level_step(sticks3_backlight_get(), dir, false));
+#endif
                 }
             }
         }
@@ -1586,6 +1622,10 @@ extern "C" void menu_disk_run(void) {
                 const int o = touch_offset() + TOUCH_OFFSET_STEP;
                 touch_set_offset(o > TOUCH_OFFSET_MAX ? 0 : o);
 #endif
+#if BRD_STICKS3
+            } else if (sel == 11) {              // Brightness: next, wrapping
+                sticks3_backlight(level_step(sticks3_backlight_get(), 1, true));
+#endif
             } else if (sel == 12 + MT) {              // Volume: next, wrapping
                 audio_set_volume(level_step(audio_get_volume(), 1, true, 0));
             } else if (sel == 13 + MT) {              // 200-line graphics: next, wrapping
@@ -1613,7 +1653,7 @@ extern "C" void menu_disk_run(void) {
                 usb_msc_request(m);
                 lcd_menu_clear();
                 mline(0, (m == USB_MODE_IMAGE) ? MODE_INDENT "Disk Image Reader Mode"
-                                                       : MODE_INDENT "SD Card Reader Mode",
+                                                       : MODE_INDENT MEDIA_READER " Mode",
                               COL_YELLOW, COL_BLACK);
                 mline(2, MODE_INDENT "Restarting...", COL_WHITE, COL_BLACK);
                 // Drawing normally reaches the panel from menu_key_pop(), and

@@ -2,6 +2,8 @@
 //
 // The mount point has to be "/sd" because hostfile_sd.cpp opens every image through that prefix.
 
+#include "board_pins.h"
+#if !BRD_FLASH_DISK
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -135,3 +137,4 @@ extern "C" void sd_set_clock_khz(int khz) {
     const int mounted = s_card->max_freq_khz;
     sdspi_host_set_card_clk(s_card->host.slot, (uint32_t)(khz > 0 && khz < mounted ? khz : mounted));
 }
+#endif   // !BRD_FLASH_DISK

@@ -48,6 +48,9 @@
 #include "esp_system.h"
 #include "esp_log.h"
 #include "sdmmc_cmd.h"
+#include "board_pins.h"
+#include "board_sticks3.h"
+#include "disk_flash.h"
 #include "tusb.h"
 
 extern "C" {
@@ -244,7 +247,22 @@ static uint32_t s_cache_sectors = 0;
 static const int CACHE_BUFS = 2;
 static const uint32_t FLUSH_IDLE_MS = 100;
 
+// What is served: the card, or on a board without a slot the volume in its flash (disk_flash.cpp).
+#if BRD_FLASH_DISK
+static bool s_card = false;
+#define MEDIA_NAME "Flash Disk"
+static uint32_t media_sectors(void) { return flashdisk_sectors(); }
+static esp_err_t media_read(void *b, uint32_t lba, uint32_t n) { return flashdisk_read(b, lba, n); }
+static esp_err_t media_write(const void *b, uint32_t lba, uint32_t n) { return flashdisk_write(b, lba, n); }
+static void media_sync(void) { flashdisk_sync(); }
+#else
 static sdmmc_card_t *s_card = nullptr;
+#define MEDIA_NAME "SD Card"
+static uint32_t media_sectors(void) { return s_card->csd.capacity; }
+static esp_err_t media_read(void *b, uint32_t lba, uint32_t n) { return sdmmc_read_sectors(s_card, b, lba, n); }
+static esp_err_t media_write(const void *b, uint32_t lba, uint32_t n) { return sdmmc_write_sectors(s_card, b, lba, n); }
+static void media_sync(void) { }
+#endif
 
 static uint8_t *s_cache[CACHE_BUFS] = {nullptr, nullptr};
 static int s_fill = 0;
@@ -268,14 +286,24 @@ static uint8_t *s_bounce = nullptr;  // for transfers TinyUSB hands us unaligned
 
 extern "C" bool sd_mount(void);
 extern "C" void sd_unmount(void);
+#if !BRD_FLASH_DISK
 extern "C" sdmmc_card_t *sd_get_card(void);
+#endif
 
 static bool card_init_once(void) {
+#if BRD_FLASH_DISK
+    // Mounted once so that a new board has a volume to show, then let go: the PC is the only one using it.
+    if (!sd_mount()) return false;
+    sd_unmount();
+    s_card = true;
+    return true;
+#else
     if (!sd_mount()) {
         return false;
     }
     s_card = sd_get_card();
     return s_card != nullptr;
+#endif
 }
 
 // Nothing unmounts the card before the reboot that lands in this mode, so the
@@ -306,7 +334,7 @@ static void writer_task(void *arg) {
     wrjob_t job;
     for (;;) {
         xQueueReceive(s_wr_queue, &job, portMAX_DELAY);
-        esp_err_t err = sdmmc_write_sectors(s_card, s_cache[job.idx], job.lba, job.count);
+        esp_err_t err = media_write(s_cache[job.idx], job.lba, job.count);
         if (err != ESP_OK) {
             printf("usb_msc: write %u failed: %s\n", (unsigned)job.lba, esp_err_to_name(err));
             s_failed = true;
@@ -337,6 +365,7 @@ static void barrier_locked(void) {
         xSemaphoreGive(s_free_bufs);
     }
     s_have_buf = false;
+    media_sync();
 }
 
 static void flush_cache(void) {
@@ -350,7 +379,7 @@ extern "C" void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t pr
     (void)lun;
     memcpy(vendor_id, "PC-98   ", 8);
     memcpy(product_id, (s_mode == USB_MODE_IMAGE) ? "Disk Image      "
-                                                  : "SD Card Reader  ", 16);
+                              : BRD_FLASH_DISK ? "Flash Disk      " : "SD Card Reader  ", 16);
     memcpy(product_rev, "1.0 ", 4);
 }
 
@@ -359,7 +388,7 @@ extern "C" bool tud_msc_test_unit_ready_cb(uint8_t lun) {
     if (s_mode == USB_MODE_IMAGE) {
         return usb_image_ready();
     }
-    return s_card != nullptr && !s_failed;
+    return s_card && !s_failed;
 }
 
 extern "C" void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size) {
@@ -371,8 +400,8 @@ extern "C" void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t
         *block_size = usb_image_block_size();
         return;
     }
-    *block_count = s_card ? s_card->csd.capacity : 0;
-    *block_size = s_card ? (uint16_t)s_card->csd.sector_size : (uint16_t)SECTOR_SIZE;
+    *block_count = s_card ? media_sectors() : 0;
+    *block_size = (uint16_t)SECTOR_SIZE;
 }
 
 extern "C" bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
@@ -478,9 +507,9 @@ extern "C" int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset,
     // endpoint buffer is neither by contract. Left unaligned the driver falls
     // back to allocating its own bounce buffer and can fail with ESP_ERR_NO_MEM.
     if (esp_ptr_dma_capable(buffer) && ((uintptr_t)buffer & 63) == 0) {
-        err = sdmmc_read_sectors(s_card, buffer, start, count);
+        err = media_read(buffer, start, count);
     } else if (bufsize <= CFG_TUD_MSC_EP_BUFSIZE) {
-        err = sdmmc_read_sectors(s_card, s_bounce, start, count);
+        err = media_read(s_bounce, start, count);
         if (err == ESP_OK) {
             memcpy(buffer, s_bounce, bufsize);
         }
@@ -601,7 +630,7 @@ static char const *s_desc_strings[] = {
     "PC-98 SD Card Reader",      // 2: product
     "123456",                    // 3: serial
     "USB Mode console",          // 4: CDC interface
-    "SD Card Reader",            // 5: MSC interface
+    MEDIA_NAME " Reader",        // 5: MSC interface
 };
 
 
@@ -817,23 +846,26 @@ static void draw_screen(void) {
             lcd_menu_line(3, line, COL_WHITE, COL_BLACK);
         }
     } else {
-        lcd_menu_line(0, MODE_INDENT "SD Card Reader Mode", COL_YELLOW, COL_BLACK);
+        lcd_menu_line(0, MODE_INDENT MEDIA_NAME " Reader Mode", COL_YELLOW, COL_BLACK);
         if (s_card) {
-            const uint64_t mb = ((uint64_t)s_card->csd.capacity * s_card->csd.sector_size)
-                                / (1024ULL * 1024ULL);
-            snprintf(line, sizeof(line), MODE_INDENT "SD card: %u MB", (unsigned)mb);
+            snprintf(line, sizeof(line), MODE_INDENT MEDIA_NAME ": %u MB", (unsigned)(media_sectors() / 2048));
             lcd_menu_line(2, line, COL_WHITE, COL_BLACK);
-            lcd_menu_line(3, MODE_INDENT "The card is now a PC drive.",
+            lcd_menu_line(3, MODE_INDENT "It is now a PC drive.",
                           COL_WHITE, COL_BLACK);
         } else {
-            lcd_menu_line(2, MODE_INDENT "No SD card.", COL_WHITE, COL_BLACK);
+            lcd_menu_line(2, MODE_INDENT "No " MEDIA_NAME ".", COL_WHITE, COL_BLACK);
         }
     }
 
+#if BRD_STICKS3
+    lcd_menu_line(5, MODE_INDENT "Eject it on the PC, then", COL_WHITE, COL_BLACK);
+    lcd_menu_line(6, MODE_INDENT "press the front button.", COL_WHITE, COL_BLACK);
+#else
     lcd_menu_line(9,  MODE_INDENT "Reset the board to return.",
                   COL_WHITE, COL_BLACK);
     lcd_menu_line(10, MODE_INDENT "Eject the drive on the PC first.",
                   COL_WHITE, COL_BLACK);
+#endif
     lcd_menu_flush();
 }
 
@@ -948,10 +980,9 @@ extern "C" void usb_msc_run(int mode) {
     if (s_mode == USB_MODE_IMAGE) {
         printf("usb_msc: image %s: %s\n", card_ok ? "ready" : "FAILED", usb_image_status());
     } else if (!card_ok) {
-        printf("usb_msc: no SD card\n");
+        printf("usb_msc: no " MEDIA_NAME "\n");
     } else {
-        const uint64_t mb = ((uint64_t)s_card->csd.capacity * s_card->csd.sector_size) / (1024ULL * 1024ULL);
-        printf("usb_msc: SD %s %u MB, %d sectors @ %d kHz\n", s_card->cid.name, (unsigned)mb, s_card->csd.capacity, s_card->max_freq_khz);
+        printf("usb_msc: " MEDIA_NAME " %u MB\n", (unsigned)(media_sectors() / 2048));
         xTaskCreate(writer_task, "sdwriter", 3072, nullptr, 5, nullptr);
     }
 
@@ -1092,6 +1123,25 @@ extern "C" void usb_msc_run(int mode) {
             flush_cache();
         }
         drain_log_to_cdc();
+#if BRD_FLASH_DISK
+        flashdisk_tick();                // the block held in memory, once the host goes quiet
+#endif
+#if BRD_STICKS3
+        // The front button goes back to the emulator, once it has been seen up (it chose this mode).
+        static bool seen_up = false;
+        if (!sticks3_button_a_down()) seen_up = true;
+        else if (seen_up) {
+            if (s_mode == USB_MODE_IMAGE) {
+                xSemaphoreTake(s_mux, portMAX_DELAY);
+                usb_image_flush();
+                xSemaphoreGive(s_mux);
+            } else {
+                flush_cache();
+            }
+            sd_unmount();
+            esp_restart();
+        }
+#endif
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

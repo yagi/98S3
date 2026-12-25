@@ -46,6 +46,7 @@ extern "C" {
 
 #include "board_pins.h"
 #include "lcd_ui.h"
+#include "board_sticks3.h"
 
 extern "C" int ets_printf(const char *fmt, ...);
 
@@ -59,15 +60,17 @@ extern "C" int ets_printf(const char *fmt, ...);
 #define PANEL_ST7789     0
 #define PANEL_ST7796     1
 #define PANEL_AXS15231B  2   // the JC3248W535's own panel; never chosen through NVS
+#define PANEL_STICKS3    3   // the M5StickS3's own panel; the same
 #define PANEL_COUNT      2   // the ones the NVS "panel" key may name
 static const struct {
     const char *name;
     int  w, h;          // native (portrait); landscape is these swapped
     bool has_rgb444;    // the ST7796's COLMOD offers 65K/262K only - no 12-bit at all
-} s_panels[PANEL_COUNT + 1] = {
+} s_panels[] = {
     { "ST7789 320x240", 240, 320, true  },
     { "ST7796 480x320", 320, 480, false },
     { "AXS15231B 480x320", 320, 480, false },
+    { "ST7789V2 240x135", 135, 240, true  },
 };
 static int s_panel = PANEL_ST7789;   // the next boot's choice (NVS "panel")
 static int s_panel_run = PANEL_ST7789;   // the one brought up now
@@ -79,6 +82,13 @@ static int s_dst_w = 320, s_dst_h = 200; // the reduced picture on it
 #define BAND_BYTES      (4 * 1024)
 
 static esp_lcd_panel_io_handle_t s_io = nullptr;
+#if BRD_STICKS3
+#define WIN_X 40                     // where the glass starts in the controller's memory, landscape
+#define WIN_Y 53
+#else
+#define WIN_X 0
+#define WIN_Y 0
+#endif
 static uint16_t *s_img = nullptr;    // the reduced frame (PSRAM)
 static uint8_t  *s_band[2] = { nullptr, nullptr };
 static int       s_band_cur = 0;
@@ -211,6 +221,25 @@ static void panel_init(void) {
 #endif
     cmd(0x01);                            // SWRESET
     vTaskDelay(pdMS_TO_TICKS(150));
+#if BRD_STICKS3
+    // M5GFX's Panel_ST7789 sequence. BGR order, unlike the DevKit's module.
+    static const struct { uint8_t c, n, d[14]; } seq[] = {
+        { 0xB7, 1, { 0x35 } }, { 0xBB, 1, { 0x28 } }, { 0xC0, 1, { 0x0C } }, { 0xC2, 2, { 0x01, 0xFF } },
+        { 0xC3, 1, { 0x10 } }, { 0xC4, 1, { 0x20 } }, { 0xD0, 2, { 0xA4, 0xA1 } }, { 0xB0, 2, { 0x00, 0xC0 } },
+        { 0xE0, 14, { 0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x32, 0x44, 0x42, 0x06, 0x0E, 0x12, 0x14, 0x17 } },
+        { 0xE1, 14, { 0xD0, 0x00, 0x02, 0x07, 0x0A, 0x28, 0x31, 0x54, 0x47, 0x0E, 0x1C, 0x17, 0x1B, 0x1E } },
+    };
+    for (const auto &s : seq) cmdn(s.c, s.d, s.n);
+    cmd(0x11);                            // SLPOUT
+    vTaskDelay(pdMS_TO_TICKS(130));
+    cmd(0x38);                            // IDMOFF
+    cmd1(0x36, 0x6C);                     // MADCTL: MX MV MH BGR
+    cmd1(0x3A, 0x55);                     // COLMOD: start in 16 bit
+    s_panel12 = 0;
+    cmd(0x21);                            // INVON
+    cmd(0x29);                            // DISPON
+    return;
+#endif
     cmd(0x11);                            // SLPOUT
     vTaskDelay(pdMS_TO_TICKS(120));
     if (is96) {
@@ -248,6 +277,8 @@ static void lcd_load_nvs(void) {
 // ---- address window + band push -------------------------------------------------------------------------------
 #if !BRD_LCD_AXS15231B
 static void set_window(int x, int y, int w, int h) {
+    x += WIN_X;
+    y += WIN_Y;
     uint8_t p[4];
     p[0] = (uint8_t)(x >> 8); p[1] = (uint8_t)x;
     p[2] = (uint8_t)((x + w - 1) >> 8); p[3] = (uint8_t)(x + w - 1);
@@ -513,6 +544,15 @@ static void paint_lamps(void) {
         if (s_lamp_at[i] && now - s_lamp_at[i] < LAMP_HOLD_US) on |= 1 << i;
     if (!s_lamps_on) on = -2;
     if (on == s_lamp_drawn && !s_lamp_force) return;
+#if BRD_STICKS3
+    // No room below the picture: a column in the margin on its right.
+    static const uint16_t lit3[LAMPS] = { 0xF800, 0xF800, 0xFFE0, 0x07E0 };
+    for (int i = 0; i < LAMPS; i++)
+        fill_rect(s_pan_w - 7, s_pan_h - 8 * (LAMPS - i), 4, 4, (on > 0 && (on & (1 << i))) ? lit3[i] : 0x0000);
+    s_lamp_drawn = on;
+    s_lamp_force = false;
+    return;
+#endif
     const int lw = s_pan_w / 16, lh = 3, gap = 4;
     const int below = (s_pan_h + s_dst_h) / 2;
     if (below + 2 + lh > s_pan_h) return;
@@ -531,6 +571,27 @@ static void paint_lamps(void) {
 // ---- blit --------------------------------------------------------------------------------------------------------
 static const uint8_t *volatile s_blit_src = nullptr;
 
+// 1:1 on a panel much smaller than the screen: the part shown moves along with the text cursor.
+#if BRD_STICKS3
+static int s_view_x = 0, s_view_y = 0;
+static int follow(int v, int c, int size, int margin, int max) {
+    if (c < v + margin) v = c - margin;
+    if (c > v + size - margin) v = c - size + margin;
+    return v < 0 ? 0 : v > max ? max : v;
+}
+static void view_follow_cursor(int w, int h) {
+    const UINT32 cell = (g_tgdc.ead - GDC_SAD(&g_tgdc, 0)) & 0x0fff;
+    const int cols = g_tgdc.pitch ? g_tgdc.pitch : 80;
+    const int cx = (int)(cell % cols) * 8, cy = (int)(cell / cols) * (int)(GDC_LR(&g_tgdc) + 1);
+    if (cx >= PC98_W || cy >= PC98_H) return;          // parked off the screen: stay
+    s_view_x = follow(s_view_x, cx, w, 24, PC98_W - w);
+    s_view_y = follow(s_view_y, cy, h, 32, PC98_H - h);
+}
+#else
+static const int s_view_x = 0, s_view_y = 0;
+static inline void view_follow_cursor(int, int) { }
+#endif
+
 static void do_blit(const uint8_t *fb) {
     if (!fb) return;
     if (s_clear_req) {
@@ -542,7 +603,9 @@ static void do_blit(const uint8_t *fb) {
     if (s_scale_mode == SCALE_1X) {
         const int w = (s_pan_w < PC98_W) ? s_pan_w : PC98_W;
         const int h = (s_pan_h < PC98_H) ? s_pan_h : PC98_H;
-        push_rect((s_pan_w - w) / 2, (s_pan_h - h) / 2, w, h, (const uint16_t *)fb, SRC_W, use12);
+        view_follow_cursor(w, h);
+        push_rect((s_pan_w - w) / 2, (s_pan_h - h) / 2, w, h,
+                  (const uint16_t *)fb + (size_t)s_view_y * SRC_W + s_view_x, SRC_W, use12);
     } else if (s_img) {
         reduce((const uint16_t *)fb, s_scale_mode);
         push_rect((s_pan_w - s_dst_w) / 2, (s_pan_h - s_dst_h) / 2, s_dst_w, s_dst_h, s_img, s_dst_w, use12);
@@ -630,6 +693,9 @@ extern "C" bool lcd_init(void) {
     if (s_spi_mhz[s_spi_idx] > 40) s_spi_idx = SPI_MHZ_DEFAULT;   // 40MHz is the AXS15231B's QSPI limit
     gpio_set_direction((gpio_num_t)BRD_LCD_BL, GPIO_MODE_OUTPUT);
     gpio_set_level((gpio_num_t)BRD_LCD_BL, 0);   // dark until the first black frame is on the glass
+#elif BRD_STICKS3
+    s_panel_run = PANEL_STICKS3;
+    sticks3_power_init();
 #else
     s_panel_run = s_panel;
 #endif
@@ -679,7 +745,8 @@ extern "C" bool lcd_init(void) {
     s_pan_h = s_panels[s_panel_run].w;
     // The largest whole-screen reduction that fits, in quarters: 2:1 on 320x240, 3:4 on 480x320.
     if (s_pan_h >= 300 && s_pan_w >= 480) { s_dst_w = 480; s_dst_h = 300; }
-    else                                  { s_dst_w = 320; s_dst_h = 200; }
+    else if (s_pan_h >= 200)              { s_dst_w = 320; s_dst_h = 200; }
+    else                                  { s_dst_w = 216; s_dst_h = 135; }   // the M5StickS3: 27/80
     build_spans();
 #if BRD_LCD_AXS15231B
     s_shadow = (uint16_t *)heap_caps_calloc((size_t)s_pan_w * s_pan_h, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -692,6 +759,17 @@ extern "C" bool lcd_init(void) {
     gpio_set_level((gpio_num_t)BRD_LCD_BL, 1);
 #else
     fill_rect(0, 0, s_pan_w, s_pan_h, 0x0000);
+#if BRD_STICKS3
+    {
+        uint8_t v = 60;
+        nvs_handle_t nh;
+        if (nvs_open("pc98", NVS_READONLY, &nh) == ESP_OK) {
+            nvs_get_u8(nh, "bright", &v);
+            nvs_close(nh);
+        }
+        sticks3_backlight(v < 10 ? 10 : v);
+    }
+#endif
 #endif
     s_img = (uint16_t *)heap_caps_malloc((size_t)DST_W_MAX * DST_H_MAX * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_blit_q = xQueueCreate(2, sizeof(BlitJob));

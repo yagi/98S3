@@ -6,7 +6,9 @@
 #include <compiler.h>
 #include "chips.h"
 #include "samples/orchestra_bank.h"
+#ifndef PC98_NO_ORCHESTRA_BANK
 extern const SINT16 orchestra_bank[] asm("_binary_pc98_orchestra_bank_start");
+#endif
 static UINT output_rate=22050;
 static UINT32 scales[ORCH_SAMPLE_ZONES],onset[ORCH_SAMPLE_ZONES];
 enum { VIOLINS, VIOLAS, CELLI, BASSES, HARP, BOWED=0, PLUCKED=3 };
@@ -58,6 +60,9 @@ static UINT choose_section(const OrchestraSampleVoice *v,UINT32 pitch)
 /* Recording read with linear interpolation; loops wrap, one-shots stop. */
 static int fetch(const OrchSampleLevel *s,UINT32 *position,SINT32 *out)
 {
+#ifdef PC98_NO_ORCHESTRA_BANK	/* a board without 4MB of flash to spare for the recordings; nothing turns them on */
+    (void)s;(void)position;*out=0;return 0;
+#else
     const UINT32 end=s->length<<16,start=s->loop_start<<16;
     if(*position>=end) {
         if(!s->loop_end)return 0;
@@ -68,6 +73,7 @@ static int fetch(const OrchSampleLevel *s,UINT32 *position,SINT32 *out)
     const SINT32 a=orchestra_bank[s->offset+index],b=orchestra_bank[s->offset+next];
     *out=a+(SINT32)(((SINT64)(b-a)*frac)/65536);
     return 1;
+#endif
 }
 
 /* Start, retrigger or glide one voice to a new note. Each recording is already

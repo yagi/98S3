@@ -47,4 +47,8 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 if(PC98_FAST16_CMINI)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PC98_FAST16_CMINI=1)
 endif()
+if(CONFIG_PC98S3_BOARD_STICKS3)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PC98_NO_ORCHESTRA_BANK=1)
+else()
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_SOURCE_DIR}/sound/samples/orchestra_bank.bin" BINARY RENAME_TO pc98_orchestra_bank)
+endif()

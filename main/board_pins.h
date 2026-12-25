@@ -54,6 +54,45 @@
 // The USB-C socket is the only USB port and the only way to flash and reach the console: no keyboard host on it.
 #define BRD_USB_HOST        0
 
+#elif CONFIG_PC98S3_BOARD_STICKS3   // M5StickS3 (ESP32-S3-PICO-1-N8R8), pins as in M5GFX / M5Unified
+
+#define BRD_NAME            "M5StickS3"
+#define BRD_STICKS3         1
+
+// ---- LCD: ST7789V2 135x240 (lcd_spi.cpp) ------------------------------------
+#define BRD_LCD_AXS15231B   0
+#define BRD_LCD_HOST        SPI3_HOST
+#define BRD_LCD_MOSI        39
+#define BRD_LCD_SCLK        40
+#define BRD_LCD_CS          41
+#define BRD_LCD_DC          45
+#define BRD_LCD_RST         21
+#define BRD_LCD_BL          38
+
+#define BRD_TOUCH           0
+
+// ---- internal I2C: PM1 power chip, ES8311 codec (board_sticks3.cpp) ---------
+#define BRD_I2C_PORT        1
+#define BRD_I2C_SDA         47
+#define BRD_I2C_SCL         48
+#define BRD_PM1_ADDR        0x6E
+#define BRD_ES8311_ADDR     0x18
+
+// ---- buttons, low when pressed ----------------------------------------------
+#define BRD_BTN_A           11      // front
+#define BRD_BTN_B           12      // side
+
+// ---- disk images: no card slot, a FAT volume in the flash (disk_flash.cpp) --
+#define BRD_FLASH_DISK      1
+
+// ---- I2S to the ES8311 (audio_codec.cpp); it makes its master clock from BCLK
+#define BRD_I2S_BCLK        17
+#define BRD_I2S_LRCLK       15
+#define BRD_I2S_DOUT        14
+
+// The USB-C socket gives no 5V out and is the way to flash: no keyboard host on it.
+#define BRD_USB_HOST        0
+
 #else   // ESP32-S3 N16R8 DevKit
 
 #define BRD_NAME            "DevKit"
@@ -83,6 +122,13 @@
 
 #define BRD_USB_HOST        1
 
+#endif
+
+#ifndef BRD_STICKS3
+#define BRD_STICKS3         0
+#endif
+#ifndef BRD_FLASH_DISK
+#define BRD_FLASH_DISK      0
 #endif
 
 // ---- PC-98 screen -------------------------------------------------------------

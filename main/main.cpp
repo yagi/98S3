@@ -19,6 +19,8 @@ extern "C" int ets_printf(const char *fmt, ...);
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
 #include "board_pins.h"                 // BRD_I2S_* (power-on anti-pop drives them low)
+#include "board_sticks3.h"
+#include "disk_flash.h"
 #if BRD_TOUCH
 #include "touch_axs.h"                  // touch_set_offset(), from NVS
 #endif
@@ -50,6 +52,7 @@ extern int g_pc98_draw_enabled;    // g_mach.c: screen-render gate (off during b
 bool lcd_init(void);               // lcd_st7789.cpp: ST7789 on HSPI
 void lcd_blit(const uint8_t *fb);  // blit framebuffer -> panel (async, core 0)
 bool lcd_blit_busy(void);            // lcd_st7789.cpp: core-0 blit still reading fb
+int  lcd_get_scale_mode(void);
 void lcd_set_scale_mode(int m);      // lcd_st7789.cpp: 0=MAX 1=AVG 2=MID 3=1:1
 int  lcd_scale_mode_count(void);     // lcd_st7789.cpp: valid modes are 0..count-1
 // Which ROM files the machine boots with, as chosen in the menu from whatever
@@ -297,11 +300,13 @@ static StaticTask_t emu_tcb;
 static void console_null_putc(char c) { (void)c; }
 
 extern "C" void app_main(void) {
+#if !CONFIG_PC98S3_LOG
     esp_log_level_set("*", ESP_LOG_NONE);
     esp_rom_install_channel_putc(1, console_null_putc);
     esp_rom_install_channel_putc(2, console_null_putc);
     freopen("/dev/null", "w", stdout);
     freopen("/dev/null", "w", stderr);
+#endif
     // No I2S pins to hold down at reset here: the speaker sits behind a codec
     // whose enable is on an I/O expander, and the BSP leaves it off until
     // bsp_audio_codec_speaker_init(). The S3 boards had a bare amplifier
@@ -366,6 +371,9 @@ static void emu_task(void *arg) {
     bt_hid_init();
 
     printf("LCD init: %s\n", lcd_init() ? "OK" : "FAIL");
+#if BRD_STICKS3
+    sticks3_buttons_init();
+#endif
 
     // --- SD (SDMMC 1-bit via BSP: CLK2/CMD1/D0=42/D3=EXIO4, mounted at /sd) ---
     g_sd_ok = sd_mount();
@@ -586,6 +594,13 @@ static void emu_task(void *arg) {
                      NELEMENTS(g_settings.hdd_image[0]));
         printf("disks: first run, defaulting to /HDD.NHD\n");
     }
+#if BRD_FLASH_DISK
+    // The flash image comes with a start-up floppy; on the first run it goes into FDD1.
+    else if (!have_nvs_disks && sd_file_exists("/FREEDOS.HDM")) {
+        pcs_copy(saved_fdd0, "/FREEDOS.HDM", sizeof(saved_fdd0));
+        have_nvs_disks = true;
+    }
+#endif
     // Which BIOS to run. With a disk mounted we want the real /bios.rom, since
     // that is what boots real media. With nothing mounted the real ROM falls
     // through to its N88-BASIC banner screen, so we deliberately keep the
@@ -701,6 +716,18 @@ static void emu_task(void *arg) {
         }
 
         fdd_ext_tick();
+#if BRD_FLASH_DISK
+        flashdisk_tick();
+#endif
+#if BRD_STICKS3
+        if (sticks3_take_view_toggle()) {
+            static int s_whole = 1;                 // the reduction to go back to
+            const int m = lcd_get_scale_mode();
+            if (m != 3) s_whole = m;
+            lcd_set_scale_mode(m == 3 ? s_whole : 3);
+            video_redraw_all();
+        }
+#endif
 
         // Disk-menu CPU row: change the emulated clock at runtime.
         // Every clocked subsystem (sound, keyboard, mouse, GDC, events) follows.

@@ -19,6 +19,7 @@
 #include "driver/i2s_std.h"
 
 #include "board_pins.h"
+#include "board_sticks3.h"
 #include "pie_simd.h"  // falls back to plain C off Xtensa/S3
 
 extern "C" int ets_printf(const char *fmt, ...);
@@ -178,6 +179,9 @@ extern "C" bool audio_init(int rate, int maxframes) {
     s_high_bytes = (size_t)rate * RING_FRAME * HIGH_MS / 1000;
     s_ok = true;
     xTaskCreatePinnedToCore(audio_task, "audio", 4096, nullptr, 6, nullptr, 0);
+#if BRD_STICKS3
+    sticks3_speaker_on();            // the codec runs from BCLK, which is up now
+#endif
     ets_printf("audio: I2S ready rate=%d\n", rate);
     return true;
 }

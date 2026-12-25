@@ -724,7 +724,7 @@ static void nhd_translate(void) {
 
 extern "C" bool usb_image_open(void) {
     if (!sd_mount()) {
-        snprintf(s_status, sizeof(s_status), "SD card not mounted");
+        snprintf(s_status, sizeof(s_status), "disk volume not mounted");
         return false;
     }
 

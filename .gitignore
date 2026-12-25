@@ -35,3 +35,7 @@ AI.md
 CLAUDE.md
 GEMINI.md
 AGENTS.md
+
+# Generated from sdkconfig.defaults*
+/sdkconfig
+/sdkconfig.sticks3
